@@ -15,6 +15,7 @@
 package com.amazonaws.services.dynamodbv2;
 
 import java.util.Optional;
+import java.util.concurrent.ThreadFactory;
 
 import com.amazonaws.services.dynamodbv2.util.LockClientUtils;
 
@@ -75,10 +76,12 @@ final class SessionMonitor {
 
     /**
      * Creates a daemon thread which will run the callback.
+     *
+     * @param threadFactory creates the thread that runs the callback
      */
-    public void runCallback() {
+    public void runCallback(final ThreadFactory threadFactory) {
         if (this.callback.isPresent()) {
-            final Thread t = new Thread(this.callback.get());
+            final Thread t = threadFactory.newThread(this.callback.get());
             t.setDaemon(true);
             t.start();
         }
