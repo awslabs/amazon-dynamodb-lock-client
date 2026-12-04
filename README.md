@@ -104,6 +104,16 @@ number on your locks to prevent them from expiring (it does this by calling the 
 lock client.) This will ensure that as long as your JVM is running, your locks will not expire until you call
 releaseLock() or lockItem.close()
 
+### Run on virtual threads
+The client never holds a monitor (`synchronized`) while it waits on DynamoDB, so calling it from virtual threads
+does not pin their carrier threads. To run the client's own threads (the heartbeat thread, session monitors, and
+session monitor callbacks) on virtual threads too, give it a thread factory on JDK 21+:
+```java
+AmazonDynamoDBLockClientOptions.builder(dynamoDB, "lockTable")
+        .withThreadFactory(Thread.ofVirtual().factory())
+        .build();
+```
+
 ### Acquire lock with timeout
 You can acquire a lock via two different methods: acquireLock or tryAcquireLock. The difference between the
 two methods is that tryAcquireLock will return Optional.absent() if the lock was not acquired, whereas

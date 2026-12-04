@@ -32,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
@@ -922,7 +923,9 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
             return false;
         }
 
-        synchronized (lockItem) {
+        final ReentrantLock itemLock = lockItem.getStateLock();
+        itemLock.lock();
+        try {
             try {
                 // Always remove the heartbeat for the lock. The
                 // caller's intention is to release the lock. Stopping the
@@ -1000,6 +1003,8 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
             // get exceptions from this method.
             lockItem.markReleased();
             this.removeKillSessionMonitor(lockItem.getUniqueIdentifier());
+        } finally {
+            itemLock.unlock();
         }
         return true;
     }
@@ -1240,7 +1245,9 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
             throw new LockNotGrantedException("Cannot send heartbeat because lock is not granted");
         }
 
-        synchronized (lockItem) {
+        final ReentrantLock itemLock = lockItem.getStateLock();
+        itemLock.lock();
+        try {
             if (lockItem.isExpired() || !lockItem.getOwnerName().equals(this.ownerName) || lockItem.isReleased()) {
                 this.locks.remove(lockItem.getUniqueIdentifier());
                 this.removeKillSessionMonitor(lockItem.getUniqueIdentifier());
@@ -1319,6 +1326,8 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
                     throw awsServiceException;
                 }
             }
+        } finally {
+            itemLock.unlock();
         }
     }
 
@@ -1485,7 +1494,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
                     if (millisUntilDangerZone > 0) {
                         Thread.sleep(millisUntilDangerZone);
                     } else {
-                        lock.runSessionMonitor();
+                        lock.runSessionMonitor(namedThreadCreator.apply(monitorName + "-sessionMonitorCallback"));
                         // Only remove this thread's own entry: a newer acquisition may have registered its own monitor
                         // under the same name, and that entry must not be removed.
                         sessionMonitors.remove(monitorName, Thread.currentThread());
