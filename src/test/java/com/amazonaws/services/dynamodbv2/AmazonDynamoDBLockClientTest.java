@@ -27,6 +27,7 @@ import java.net.Inet4Address;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -898,6 +899,106 @@ public class AmazonDynamoDBLockClientTest {
         assertFalse("previous acquisition's session monitor should be stopped", createdThreads.get(0).isAlive());
         assertTrue("current acquisition's session monitor should be running", createdThreads.get(1).isAlive());
         client.close();
+    }
+
+    @Test
+    public void lockListener_isNotifiedOfAcquireHeartbeatAndRelease() throws InterruptedException {
+        final RecordingLockListener listener = new RecordingLockListener();
+        final AmazonDynamoDBLockClient client = new AmazonDynamoDBLockClient(getLockClientBuilder(null).withLockListener(listener).build());
+        when(dynamodb.getItem(Mockito.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().item(null).build());
+
+        final LockItem lockItem = client.acquireLock(AcquireLockOptions.builder("customer1").build());
+        client.sendHeartbeat(lockItem);
+        assertTrue(client.releaseLock(lockItem));
+
+        assertEquals(Arrays.asList("acquired:customer1", "heartbeat:customer1", "released:true:customer1"), listener.events);
+    }
+
+    @Test
+    public void sendHeartbeat_whenConditionalCheckFails_notifiesListenerLockStolen() throws InterruptedException {
+        final RecordingLockListener listener = new RecordingLockListener();
+        final AmazonDynamoDBLockClient client = new AmazonDynamoDBLockClient(getLockClientBuilder(null).withLockListener(listener).build());
+        when(dynamodb.getItem(Mockito.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().item(null).build());
+        final LockItem lockItem = client.acquireLock(AcquireLockOptions.builder("customer1").build());
+        final ConditionalCheckFailedException stolen = ConditionalCheckFailedException.builder().message("RVN changed").build();
+        when(dynamodb.updateItem(Mockito.<UpdateItemRequest>any())).thenThrow(stolen);
+
+        try {
+            client.sendHeartbeat(lockItem);
+            fail("Expected LockNotGrantedException");
+        } catch (final LockNotGrantedException expected) {
+            // expected
+        }
+
+        assertEquals(Arrays.asList("acquired:customer1", "lost:STOLEN:customer1"), listener.events);
+        assertEquals(Arrays.asList(stolen), listener.lostCauses);
+    }
+
+    @Test
+    public void sendHeartbeat_whenExpired_notifiesListenerLockExpiredLocally() {
+        final UUID uuid = setOwnerNameToUuid();
+        final RecordingLockListener listener = new RecordingLockListener();
+        final AmazonDynamoDBLockClient client = new AmazonDynamoDBLockClient(getLockClientBuilder(null).withLockListener(listener).build());
+        final LockItem item = new LockItem(client, "a", Optional.empty(), Optional.empty(),
+            false, uuid.toString(), 1L, 2L,
+            "rvn", false, Optional.empty(), null);
+
+        try {
+            client.sendHeartbeat(item);
+            fail("Expected LockNotGrantedException");
+        } catch (final LockNotGrantedException expected) {
+            // expected
+        }
+
+        assertEquals(Arrays.asList("lost:EXPIRED_LOCALLY:a"), listener.events);
+        assertEquals(Arrays.asList((Throwable) null), listener.lostCauses);
+    }
+
+    @Test
+    public void sendHeartbeat_whenReleased_doesNotNotifyListenerLockLost() {
+        final UUID uuid = setOwnerNameToUuid();
+        final RecordingLockListener listener = new RecordingLockListener();
+        final AmazonDynamoDBLockClient client = new AmazonDynamoDBLockClient(getLockClientBuilder(null).withLockListener(listener).build());
+        final LockItem item = new LockItem(client, "a", Optional.empty(), Optional.empty(),
+            false, uuid.toString(), 1L, Long.MAX_VALUE,
+            "rvn", true, Optional.empty(), null);
+
+        try {
+            client.sendHeartbeat(item);
+            fail("Expected LockNotGrantedException");
+        } catch (final LockNotGrantedException expected) {
+            // expected
+        }
+
+        assertTrue(listener.events.isEmpty());
+    }
+
+    @Test
+    public void lockListener_whenListenerThrows_lockOperationsStillSucceed() throws InterruptedException {
+        final LockListener throwingListener = new LockListener() {
+            @Override
+            public void onAcquired(final LockItem lock) {
+                throw new IllegalStateException("onAcquired");
+            }
+
+            @Override
+            public void onHeartbeat(final LockItem lock) {
+                throw new IllegalStateException("onHeartbeat");
+            }
+
+            @Override
+            public void onReleased(final LockItem lock, final boolean deleted) {
+                throw new IllegalStateException("onReleased");
+            }
+        };
+        final AmazonDynamoDBLockClient client = new AmazonDynamoDBLockClient(getLockClientBuilder(null).withLockListener(throwingListener).build());
+        when(dynamodb.getItem(Mockito.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().item(null).build());
+
+        final LockItem lockItem = client.acquireLock(AcquireLockOptions.builder("customer1").build());
+        client.sendHeartbeat(lockItem);
+        assertFalse(lockItem.isExpired());
+        assertTrue(client.releaseLock(lockItem));
+        assertTrue(lockItem.isReleased());
     }
 
     private static AcquireLockOptions sessionMonitorOptions() {

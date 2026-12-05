@@ -32,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
@@ -240,6 +241,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
     private final ConcurrentHashMap<String, Thread> sessionMonitors;
     private final Optional<Thread> backgroundThread;
     private final Function<String, ThreadFactory> namedThreadCreator;
+    private final Optional<LockListener> lockListener;
     private volatile boolean shuttingDown = false;
 
     /*
@@ -315,6 +317,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
         this.namedThreadCreator = amazonDynamoDBLockClientOptions.getNamedThreadCreator();
         this.holdLockOnServiceUnavailable = amazonDynamoDBLockClientOptions.getHoldLockOnServiceUnavailable();
         this.maxLockObservationCacheSize = amazonDynamoDBLockClientOptions.getMaxLockObservationCacheSize();
+        this.lockListener = Optional.ofNullable(amazonDynamoDBLockClientOptions.getLockListener());
 
         if (amazonDynamoDBLockClientOptions.getCreateHeartbeatBackgroundThread()) {
             if (this.leaseDurationInMilliseconds < 2 * this.heartbeatPeriodInMilliseconds) {
@@ -774,6 +777,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
         this.locks.put(lockItem.getUniqueIdentifier(), lockItem);
         this.notMyLocks.remove(lockItem.getUniqueIdentifier());
         this.tryAddSessionMonitor(lockItem.getUniqueIdentifier(), lockItem);
+        this.notifyListener("onAcquired", listener -> listener.onAcquired(lockItem));
         return lockItem;
     }
 
@@ -843,6 +847,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
         this.locks.put(lockItem.getUniqueIdentifier(), lockItem);
         this.notMyLocks.remove(lockItem.getUniqueIdentifier());
         this.tryAddSessionMonitor(lockItem.getUniqueIdentifier(), lockItem);
+        this.notifyListener("onAcquired", listener -> listener.onAcquired(lockItem));
         return lockItem;
     }
 
@@ -1001,6 +1006,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
             lockItem.markReleased();
             this.removeKillSessionMonitor(lockItem.getUniqueIdentifier());
         }
+        this.notifyListener("onReleased", listener -> listener.onReleased(lockItem, deleteLock));
         return true;
     }
 
@@ -1232,6 +1238,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
 
         final LockItem lockItem = options.getLockItem();
         if (lockItem.isExpired() || !lockItem.getOwnerName().equals(this.ownerName) || lockItem.isReleased()) {
+            this.notifyIfExpiredLocally(lockItem);
             this.locks.remove(lockItem.getUniqueIdentifier());
             // The lock is abandoned: also stop its session monitor so it cannot fire later for an acquisition
             // that this client no longer tracks. By this point the lease has lapsed, so a configured danger-zone
@@ -1242,6 +1249,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
 
         synchronized (lockItem) {
             if (lockItem.isExpired() || !lockItem.getOwnerName().equals(this.ownerName) || lockItem.isReleased()) {
+                this.notifyIfExpiredLocally(lockItem);
                 this.locks.remove(lockItem.getUniqueIdentifier());
                 this.removeKillSessionMonitor(lockItem.getUniqueIdentifier());
                 throw new LockNotGrantedException("Cannot send heartbeat because lock is not granted");
@@ -1301,12 +1309,14 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
                 } else if (options.getData().isPresent()) {
                     lockItem.updateData(options.getData().get());
                 }
+                this.notifyListener("onHeartbeat", listener -> listener.onHeartbeat(lockItem));
             } catch (final ConditionalCheckFailedException conditionalCheckFailedException) {
                 logger.debug("Someone else acquired the lock, so we will stop heartbeating it", conditionalCheckFailedException);
                 this.locks.remove(lockItem.getUniqueIdentifier());
                 // The lock was stolen, which can only happen after the lease lapsed, so the danger-zone callback has
                 // already had its chance to fire. Stop the monitor so it cannot fire later for this dead acquisition.
                 this.removeKillSessionMonitor(lockItem.getUniqueIdentifier());
+                this.notifyListener("onLost", listener -> listener.onLost(lockItem, LockLostReason.STOLEN, conditionalCheckFailedException));
                 throw new LockNotGrantedException("Someone else acquired the lock, so we will stop heartbeating it", conditionalCheckFailedException);
             } catch (AwsServiceException awsServiceException) {
                 if (holdLockOnServiceUnavailable && isServiceUnavailable(awsServiceException)) {
@@ -1319,6 +1329,27 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
                     throw awsServiceException;
                 }
             }
+        }
+    }
+
+    private void notifyIfExpiredLocally(final LockItem lockItem) {
+        if (lockItem.isExpired() && !lockItem.isReleased() && lockItem.getOwnerName().equals(this.ownerName)) {
+            this.notifyListener("onLost", listener -> listener.onLost(lockItem, LockLostReason.EXPIRED_LOCALLY, null));
+        }
+    }
+
+    /**
+     * Calls the configured lock listener, if any, on the current thread. Anything the listener throws is logged and swallowed so
+     * that it cannot break lock operations.
+     */
+    private void notifyListener(final String event, final Consumer<LockListener> call) {
+        if (!this.lockListener.isPresent()) {
+            return;
+        }
+        try {
+            call.accept(this.lockListener.get());
+        } catch (final RuntimeException e) {
+            logger.warn("Lock listener threw an exception from " + event + ", ignoring it", e);
         }
     }
 

@@ -52,6 +52,7 @@ public class AmazonDynamoDBLockClientOptions {
     private final Function<String, ThreadFactory> namedThreadCreator;
     private final Boolean holdLockOnServiceUnavailable;
     private final Integer maxLockObservationCacheSize;
+    private final LockListener lockListener;
 
 
     /**
@@ -71,6 +72,7 @@ public class AmazonDynamoDBLockClientOptions {
         private Boolean holdLockOnServiceUnavailable;
         private Integer maxLockObservationCacheSize;
         private Function<String, ThreadFactory> namedThreadCreator;
+        private LockListener lockListener;
 
         AmazonDynamoDBLockClientOptionsBuilder(final DynamoDbClient dynamoDBClient, final String tableName) {
             this(dynamoDBClient, tableName,
@@ -214,6 +216,17 @@ public class AmazonDynamoDBLockClientOptions {
         }
 
         /**
+         * @param lockListener Listener notified when locks are acquired, heartbeated, lost or released. Listener methods are
+         *                     called on the thread that caused the event, and anything they throw is caught and logged.
+         *                     If not set, no notifications are sent.
+         * @return a reference to this builder for fluent method chaining
+         */
+        public AmazonDynamoDBLockClientOptionsBuilder withLockListener(final LockListener lockListener) {
+            this.lockListener = lockListener;
+            return this;
+        }
+
+        /**
          * Builds an AmazonDynamoDBLockClientOptions. If required parametes are
          * not set, will throw an IllegalArgumentsException.
          *
@@ -229,7 +242,7 @@ public class AmazonDynamoDBLockClientOptions {
             }
             return new AmazonDynamoDBLockClientOptions(this.dynamoDBClient, this.tableName, this.partitionKeyName, this.sortKeyName, this.ownerName, this.leaseDuration,
                 this.heartbeatPeriod, this.timeUnit, this.createHeartbeatBackgroundThread, this.namedThreadCreator, this.holdLockOnServiceUnavailable,
-                this.maxLockObservationCacheSize);
+                this.maxLockObservationCacheSize, this.lockListener);
         }
 
         @Override
@@ -238,7 +251,7 @@ public class AmazonDynamoDBLockClientOptions {
                 + ", sortKeyName=" + this.sortKeyName + ", ownerName=" + this.ownerName + ", leaseDuration=" + this.leaseDuration + ", heartbeatPeriod=" + this.heartbeatPeriod
                 + ", timeUnit=" + this.timeUnit + ", createHeartbeatBackgroundThread=" + this.createHeartbeatBackgroundThread
                 + ", holdLockOnServiceUnavailable=" + this.holdLockOnServiceUnavailable + ", maxLockObservationCacheSize="
-                + this.maxLockObservationCacheSize + ")";
+                + this.maxLockObservationCacheSize + ", lockListener=" + this.lockListener + ")";
         }
     }
 
@@ -257,7 +270,8 @@ public class AmazonDynamoDBLockClientOptions {
 
     private AmazonDynamoDBLockClientOptions(final DynamoDbClient dynamoDBClient, final String tableName, final String partitionKeyName, final Optional<String> sortKeyName,
         final String ownerName, final Long leaseDuration, final Long heartbeatPeriod, final TimeUnit timeUnit, final Boolean createHeartbeatBackgroundThread,
-        final Function<String, ThreadFactory> namedThreadCreator, final Boolean holdLockOnServiceUnavailable, final Integer maxLockObservationCacheSize) {
+        final Function<String, ThreadFactory> namedThreadCreator, final Boolean holdLockOnServiceUnavailable, final Integer maxLockObservationCacheSize,
+        final LockListener lockListener) {
         this.dynamoDBClient = dynamoDBClient;
         this.tableName = tableName;
         this.partitionKeyName = partitionKeyName;
@@ -270,6 +284,7 @@ public class AmazonDynamoDBLockClientOptions {
         this.namedThreadCreator = namedThreadCreator;
         this.holdLockOnServiceUnavailable = holdLockOnServiceUnavailable;
         this.maxLockObservationCacheSize = maxLockObservationCacheSize;
+        this.lockListener = lockListener;
     }
 
     /**
@@ -360,5 +375,12 @@ public class AmazonDynamoDBLockClientOptions {
      */
     Integer getMaxLockObservationCacheSize() {
         return this.maxLockObservationCacheSize;
+    }
+
+    /**
+     * @return The listener notified of lock lifecycle events, or null if none was set.
+     */
+    LockListener getLockListener() {
+        return this.lockListener;
     }
 }
