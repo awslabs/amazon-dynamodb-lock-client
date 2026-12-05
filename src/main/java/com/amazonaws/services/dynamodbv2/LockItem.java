@@ -19,7 +19,6 @@ import com.amazonaws.services.dynamodbv2.model.SessionMonitorNotSetException;
 import com.amazonaws.services.dynamodbv2.util.LockClientUtils;
 import java.io.Closeable;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -191,20 +190,14 @@ public class LockItem implements Closeable {
     }
 
     /**
-     * Returns a string representation of this lock.
+     * Returns a string representation of this lock. The lock's data is summarized by its length and never printed, so that
+     * lock payloads do not end up in logs.
      */
     @Override
     public String toString() {
-        String dataString = this.data
-            .map(byteBuffer -> {
-                /* Copy via a read-only duplicate: the buffer may be read-only (no array() access) and may have a non-zero
-                 * position/offset, so reading the backing array directly would fail or return the wrong bytes. */
-                final ByteBuffer readOnlyBuffer = byteBuffer.asReadOnlyBuffer();
-                final byte[] bytes = new byte[readOnlyBuffer.remaining()];
-                readOnlyBuffer.get(bytes);
-                return new String(bytes, StandardCharsets.UTF_8);
-            })
-            .orElse("");
+        final String dataString = this.data
+            .map(byteBuffer -> "<" + byteBuffer.remaining() + " bytes>")
+            .orElse("Optional.empty");
         return String
             .format("LockItem{Partition Key=%s, Sort Key=%s, Owner Name=%s, Lookup Time=%d, Lease Duration=%d, "
                     + "Record Version Number=%s, Delete On Close=%s, Data=%s, Is Released=%s}",
