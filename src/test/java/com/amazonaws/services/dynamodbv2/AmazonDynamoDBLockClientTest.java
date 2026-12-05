@@ -81,9 +81,11 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException;
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import software.amazon.awssdk.services.dynamodb.model.TableStatus;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
 
 
 /**
@@ -907,6 +909,96 @@ public class AmazonDynamoDBLockClientTest {
             }))
             .withTimeUnit(TimeUnit.MILLISECONDS)
             .build();
+    }
+
+    @Test
+    public void acquireLock_withFencingTokenAttribute_newLockIncrementsTokenInGrantWrite() throws InterruptedException {
+        AmazonDynamoDBLockClient client = getFencingLockClient();
+        when(dynamodb.getItem(Mockito.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().item(null).build());
+        when(dynamodb.updateItem(Mockito.<UpdateItemRequest>any())).thenReturn(fencingTokenResponse("1"));
+
+        LockItem lockItem = client.acquireLock(AcquireLockOptions.builder("asdf").withUpdateExistingLockRecord(true)
+            .withDeleteLockOnRelease(false).build());
+
+        assertEquals(Optional.of(1L), lockItem.getFencingToken());
+        ArgumentCaptor<UpdateItemRequest> updateItemCaptor = ArgumentCaptor.forClass(UpdateItemRequest.class);
+        verify(dynamodb).updateItem(updateItemCaptor.capture());
+        UpdateItemRequest updateItemRequest = updateItemCaptor.getValue();
+        assertTrue(updateItemRequest.updateExpression().endsWith(", #fence = if_not_exists(#fence, :fenceZero) + :fenceOne"));
+        assertEquals("fence", updateItemRequest.expressionAttributeNames().get("#fence"));
+        assertEquals("0", updateItemRequest.expressionAttributeValues().get(":fenceZero").n());
+        assertEquals("1", updateItemRequest.expressionAttributeValues().get(":fenceOne").n());
+        assertEquals(ReturnValue.UPDATED_NEW, updateItemRequest.returnValues());
+    }
+
+    @Test
+    public void acquireLock_withFencingTokenAttribute_releasedLockIncrementsTokenBeforeRemovingIsReleased() throws InterruptedException {
+        AmazonDynamoDBLockClient client = getFencingLockClient();
+        Map<String, AttributeValue> item = new HashMap<>(6);
+        item.put("customer", AttributeValue.builder().s("customer1").build());
+        item.put("ownerName", AttributeValue.builder().s("foobar").build());
+        item.put("recordVersionNumber", AttributeValue.builder().s("a specific rvn").build());
+        item.put("leaseDuration", AttributeValue.builder().s("1").build());
+        item.put("isReleased", AttributeValue.builder().bool(true).build());
+        item.put("fence", AttributeValue.builder().n("4").build());
+        when(dynamodb.getItem(Mockito.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().item(item).build());
+        when(dynamodb.updateItem(Mockito.<UpdateItemRequest>any())).thenReturn(fencingTokenResponse("5"));
+
+        LockItem lockItem = client.acquireLock(AcquireLockOptions.builder("asdf").withUpdateExistingLockRecord(true)
+            .withDeleteLockOnRelease(false).build());
+
+        assertEquals(Optional.of(5L), lockItem.getFencingToken());
+        ArgumentCaptor<UpdateItemRequest> updateItemCaptor = ArgumentCaptor.forClass(UpdateItemRequest.class);
+        verify(dynamodb).updateItem(updateItemCaptor.capture());
+        UpdateItemRequest updateItemRequest = updateItemCaptor.getValue();
+        assertTrue(updateItemRequest.updateExpression().endsWith(", #fence = if_not_exists(#fence, :fenceZero) + :fenceOne"
+            + REMOVE_IS_RELEASED_UPDATE_EXPRESSION));
+        assertEquals(ReturnValue.UPDATED_NEW, updateItemRequest.returnValues());
+    }
+
+    @Test
+    public void acquireLock_withoutFencingTokenAttribute_doesNotRequestOrReturnToken() throws InterruptedException {
+        AmazonDynamoDBLockClient client = getLockClient();
+        when(dynamodb.getItem(Mockito.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().item(null).build());
+
+        LockItem lockItem = client.acquireLock(AcquireLockOptions.builder("asdf").withUpdateExistingLockRecord(true).build());
+
+        assertEquals(Optional.empty(), lockItem.getFencingToken());
+        ArgumentCaptor<UpdateItemRequest> updateItemCaptor = ArgumentCaptor.forClass(UpdateItemRequest.class);
+        verify(dynamodb).updateItem(updateItemCaptor.capture());
+        UpdateItemRequest updateItemRequest = updateItemCaptor.getValue();
+        assertFalse(updateItemRequest.updateExpression().contains("#fence"));
+        assertEquals(null, updateItemRequest.returnValues());
+    }
+
+    @Test
+    public void getLock_withFencingTokenAttribute_readsTokenAndOmitsItFromAdditionalAttributes() {
+        AmazonDynamoDBLockClient client = getFencingLockClient();
+        Map<String, AttributeValue> item = new HashMap<>(5);
+        item.put("customer", AttributeValue.builder().s("customer1").build());
+        item.put("ownerName", AttributeValue.builder().s("foobar").build());
+        item.put("recordVersionNumber", AttributeValue.builder().s("a specific rvn").build());
+        item.put("leaseDuration", AttributeValue.builder().s("1").build());
+        item.put("fence", AttributeValue.builder().n("42").build());
+        when(dynamodb.getItem(Mockito.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().item(item).build());
+
+        LockItem lockItem = client.getLockFromDynamoDB(GetLockOptions.builder("customer1").build()).get();
+
+        assertEquals(Optional.of(42L), lockItem.getFencingToken());
+        assertFalse(lockItem.getAdditionalAttributes().containsKey("fence"));
+    }
+
+    private static UpdateItemResponse fencingTokenResponse(final String token) {
+        Map<String, AttributeValue> attributes = new HashMap<>(1);
+        attributes.put("fence", AttributeValue.builder().n(token).build());
+        return UpdateItemResponse.builder().attributes(attributes).build();
+    }
+
+    private AmazonDynamoDBLockClient getFencingLockClient() {
+        return spy(new AmazonDynamoDBLockClient(
+            getLockClientBuilder(null)
+                .withFencingTokenAttribute("fence")
+                .build()));
     }
 
     private static Function<String, ThreadFactory> recordingThreadCreator(final List<Thread> createdThreads) {

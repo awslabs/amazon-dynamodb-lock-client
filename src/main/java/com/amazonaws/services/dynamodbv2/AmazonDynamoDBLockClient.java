@@ -67,10 +67,12 @@ import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExcee
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
 import software.amazon.awssdk.services.dynamodb.model.TableStatus;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
 
 /**
  * <p>
@@ -219,6 +221,11 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
         UPDATE_LEASE_DURATION_AND_RVN, DATA_PATH_EXPRESSION_VARIABLE, DATA_VALUE_EXPRESSION_VARIABLE);
     protected static final String REMOVE_IS_RELEASED_UPDATE_EXPRESSION = String.format(" REMOVE %s ", IS_RELEASED_PATH_EXPRESSION_VARIABLE);
     protected static final String QUERY_PK_EXPRESSION = String.format("%s = %s", PK_PATH_EXPRESSION_VARIABLE, PK_VALUE_EXPRESSION_VARIABLE);
+    protected static final String FENCING_TOKEN_PATH_EXPRESSION_VARIABLE = "#fence";
+    protected static final String FENCING_TOKEN_ZERO_VALUE_EXPRESSION_VARIABLE = ":fenceZero";
+    protected static final String FENCING_TOKEN_ONE_VALUE_EXPRESSION_VARIABLE = ":fenceOne";
+    protected static final String UPDATE_FENCING_TOKEN = String.format(", %s = if_not_exists(%s, %s) + %s", FENCING_TOKEN_PATH_EXPRESSION_VARIABLE,
+        FENCING_TOKEN_PATH_EXPRESSION_VARIABLE, FENCING_TOKEN_ZERO_VALUE_EXPRESSION_VARIABLE, FENCING_TOKEN_ONE_VALUE_EXPRESSION_VARIABLE);
 
     static {
         availableStatuses = new HashSet<>();
@@ -240,6 +247,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
     private final ConcurrentHashMap<String, Thread> sessionMonitors;
     private final Optional<Thread> backgroundThread;
     private final Function<String, ThreadFactory> namedThreadCreator;
+    private final Optional<String> fencingTokenAttribute;
     private volatile boolean shuttingDown = false;
 
     /*
@@ -314,6 +322,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
         this.sortKeyName = amazonDynamoDBLockClientOptions.getSortKeyName();
         this.namedThreadCreator = amazonDynamoDBLockClientOptions.getNamedThreadCreator();
         this.holdLockOnServiceUnavailable = amazonDynamoDBLockClientOptions.getHoldLockOnServiceUnavailable();
+        this.fencingTokenAttribute = amazonDynamoDBLockClientOptions.getFencingTokenAttribute();
         this.maxLockObservationCacheSize = amazonDynamoDBLockClientOptions.getMaxLockObservationCacheSize();
 
         if (amazonDynamoDBLockClientOptions.getCreateHeartbeatBackgroundThread()) {
@@ -463,6 +472,20 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
             throw new IllegalArgumentException(String
                 .format("Additional attribute cannot be one of the following types: " + "%s, %s, %s, %s, %s", this.partitionKeyName, OWNER_NAME, LEASE_DURATION,
                     RECORD_VERSION_NUMBER, DATA));
+        }
+
+        if (this.fencingTokenAttribute.isPresent()) {
+            if (options.getAdditionalAttributes().containsKey(this.fencingTokenAttribute.get())) {
+                throw new IllegalArgumentException(String.format("Additional attribute cannot be the fencing token attribute %s", this.fencingTokenAttribute.get()));
+            }
+            if (!options.getUpdateExistingLockRecord()) {
+                throw new IllegalArgumentException("updateExistingLockRecord must be true when a fencing token attribute is set, "
+                    + "because replacing the lock item would reset the fencing token");
+            }
+            if (options.getDeleteLockOnRelease()) {
+                throw new IllegalArgumentException("deleteLockOnRelease must be false when a fencing token attribute is set, "
+                    + "because deleting the lock item would reset the fencing token");
+            }
         }
 
         long millisecondsToWait = DEFAULT_BUFFER_MS;
@@ -767,10 +790,12 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
     private LockItem updateItemAndStartSessionMonitor(AcquireLockOptions options, String key, Optional<String> sortKey, boolean deleteLockOnRelease,
                                                       Optional<SessionMonitor> sessionMonitor, Optional<ByteBuffer> newLockData, String recordVersionNumber, UpdateItemRequest updateItemRequest) {
         final long lastUpdatedTime = LockClientUtils.INSTANCE.millisecondTime();
-        this.dynamoDB.updateItem(updateItemRequest);
+        final UpdateItemResponse updateItemResponse = this.dynamoDB.updateItem(this.fencingTokenAttribute.isPresent()
+            ? updateItemRequest.toBuilder().returnValues(ReturnValue.UPDATED_NEW).build() : updateItemRequest);
+        final Optional<Long> fencingToken = this.fencingTokenAttribute.map(attribute -> Long.parseLong(updateItemResponse.attributes().get(attribute).n()));
         final LockItem lockItem =
                 new LockItem(this, key, sortKey, newLockData, deleteLockOnRelease, this.ownerName, this.leaseDurationInMilliseconds, lastUpdatedTime,
-                        recordVersionNumber, !IS_RELEASED_INDICATOR, sessionMonitor, options.getAdditionalAttributes());
+                        recordVersionNumber, !IS_RELEASED_INDICATOR, sessionMonitor, options.getAdditionalAttributes(), fencingToken);
         this.locks.put(lockItem.getUniqueIdentifier(), lockItem);
         this.notMyLocks.remove(lockItem.getUniqueIdentifier());
         this.tryAddSessionMonitor(lockItem.getUniqueIdentifier(), lockItem);
@@ -876,6 +901,12 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
             updateExpressionBuilder.append("#k").append(i).append("=").append(":v").append(i).append(expressionSeparator);
             i++;
         }
+        if (this.fencingTokenAttribute.isPresent()) {
+            expressionAttributeNames.put(FENCING_TOKEN_PATH_EXPRESSION_VARIABLE, this.fencingTokenAttribute.get());
+            expressionAttributeValues.put(FENCING_TOKEN_ZERO_VALUE_EXPRESSION_VARIABLE, AttributeValue.builder().n("0").build());
+            expressionAttributeValues.put(FENCING_TOKEN_ONE_VALUE_EXPRESSION_VARIABLE, AttributeValue.builder().n("1").build());
+            updateExpressionBuilder.append(UPDATE_FENCING_TOKEN);
+        }
         return updateExpressionBuilder.toString();
     }
 
@@ -916,6 +947,10 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
         final LockItem lockItem = options.getLockItem();
         final boolean deleteLock = options.isDeleteLock();
         final boolean bestEffort = options.isBestEffort();
+        if (deleteLock && this.fencingTokenAttribute.isPresent()) {
+            throw new IllegalArgumentException("Cannot delete the lock on release when a fencing token attribute is set, "
+                + "because deleting the lock item would reset the fencing token");
+        }
         final Optional<ByteBuffer> data = options.getData();
         Objects.requireNonNull(lockItem, "Cannot release null lockItem");
         if (!lockItem.getOwnerName().equals(this.ownerName)) {
@@ -1104,6 +1139,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
         final boolean isReleased = item.containsKey(IS_RELEASED);
         item.remove(IS_RELEASED);
         item.remove(this.partitionKeyName);
+        final Optional<Long> fencingToken = this.fencingTokenAttribute.map(item::remove).map(attributeValue -> Long.parseLong(attributeValue.n()));
 
         /*
          * The person retrieving the lock in DynamoDB should err on the side of
@@ -1118,7 +1154,7 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
                 options.isDeleteLockOnRelease(),
                 ownerName.s(),
                 Long.parseLong(leaseDuration.s()), lookupTime,
-                recordVersionNumber.s(), isReleased, Optional.empty(), item);
+                recordVersionNumber.s(), isReleased, Optional.empty(), item, fencingToken);
         return lockItem;
     }
 
