@@ -60,6 +60,7 @@ import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -199,6 +200,23 @@ public class AmazonDynamoDBLockClientTest {
         client.acquireLock(AcquireLockOptions.builder("asdf")
             .withSortKey("sort")
             .withAdditionalAttributes(additionalAttributes).build());
+    }
+
+    @Test
+    public void acquireLock_withIsReleasedAdditionalAttribute_throwIllegalArgumentException() throws InterruptedException {
+        setOwnerNameToUuid();
+        AmazonDynamoDBLockClient client = getLockClient();
+        Map<String, AttributeValue> additionalAttributes = new HashMap<>();
+        additionalAttributes.put("isReleased", AttributeValue.builder().bool(true).build());
+        try {
+            client.acquireLock(AcquireLockOptions.builder("asdf")
+                .withAdditionalAttributes(additionalAttributes).build());
+            fail("Expected IllegalArgumentException");
+        } catch (IllegalArgumentException e) {
+            assertTrue(e.getMessage().contains("isReleased"));
+        }
+        verify(dynamodb, never()).updateItem(Mockito.<UpdateItemRequest>any());
+        verify(dynamodb, never()).putItem(Mockito.<PutItemRequest>any());
     }
 
     @Test(expected = LockNotGrantedException.class)
