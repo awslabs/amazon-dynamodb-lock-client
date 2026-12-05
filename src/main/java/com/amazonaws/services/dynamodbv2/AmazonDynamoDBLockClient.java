@@ -459,10 +459,11 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
 
         if (options.getAdditionalAttributes().containsKey(this.partitionKeyName) || options.getAdditionalAttributes().containsKey(OWNER_NAME) || options
             .getAdditionalAttributes().containsKey(LEASE_DURATION) || options.getAdditionalAttributes().containsKey(RECORD_VERSION_NUMBER) || options
-            .getAdditionalAttributes().containsKey(DATA) || this.sortKeyName.isPresent() && options.getAdditionalAttributes().containsKey(this.sortKeyName.get())) {
+            .getAdditionalAttributes().containsKey(DATA) || options.getAdditionalAttributes().containsKey(IS_RELEASED) || this.sortKeyName.isPresent() && options
+            .getAdditionalAttributes().containsKey(this.sortKeyName.get())) {
             throw new IllegalArgumentException(String
-                .format("Additional attribute cannot be one of the following types: " + "%s, %s, %s, %s, %s", this.partitionKeyName, OWNER_NAME, LEASE_DURATION,
-                    RECORD_VERSION_NUMBER, DATA));
+                .format("Additional attribute cannot be one of the following types: " + "%s, %s, %s, %s, %s, %s", this.partitionKeyName, OWNER_NAME, LEASE_DURATION,
+                    RECORD_VERSION_NUMBER, DATA, IS_RELEASED));
         }
 
         long millisecondsToWait = DEFAULT_BUFFER_MS;
