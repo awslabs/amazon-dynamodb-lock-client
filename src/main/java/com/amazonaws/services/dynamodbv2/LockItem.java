@@ -401,7 +401,7 @@ public class LockItem implements Closeable {
      *
      * @return <code>true</code> if the SessionMonitor has a callback, otherwise
      * <code>false</code>
-     * @throws SessionMonitorNotSetException if session monitor is not set
+     * @throws SessionMonitorNotSetException when the SessionMonitor is not set
      */
     boolean hasCallback() {
         if (!this.sessionMonitor.isPresent()) {
@@ -418,7 +418,7 @@ public class LockItem implements Closeable {
      */
     void runSessionMonitor() {
         if (!this.sessionMonitor.isPresent()) {
-            throw new SessionMonitorNotSetException("SessionMonitor is not set");
+            throw new SessionMonitorNotSetException("Can't run callback without first setting SessionMonitor");
         }
         this.sessionMonitor.get().runCallback();
     }
