@@ -226,6 +226,19 @@ public class LockItemTest {
     }
 
     @Test
+    public void updateLookUpTime_whenLookUpTimeIsUpdated_thenLeaseDurationIsUnchanged() {
+        LockItem lockItem = createLockItem(lockClient);
+        assertEquals(1L, lockItem.getLeaseDuration());
+
+        //update the look up time; only the lookup time may change, the lease duration must stay as it was,
+        //because the two values are read together as one snapshot by isExpired() and ensure()
+        lockItem.updateLookUpTime(2000);
+
+        assertEquals(2000, lockItem.getLookupTime());
+        assertEquals(1L, lockItem.getLeaseDuration());
+    }
+
+    @Test
     public void uniqueIdentifier_whenPartitionAndSortKeyCouldConcatenateSame_returnsDifferentValues() {
         assertFalse(LockItem.uniqueIdentifier("ab", Optional.of("c"))
             .equals(LockItem.uniqueIdentifier("a", Optional.of("bc"))));
