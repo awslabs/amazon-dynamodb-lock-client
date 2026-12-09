@@ -854,7 +854,7 @@ public class AmazonDynamoDBLockClientTest {
         
     @Test
 
-        public void close_whenReleasingOneLockFails_releasesRemainingLocks() throws Exception {
+public void close_whenReleasingOneLockFails_releasesRemainingLocks() throws Exception {
         setOwnerNameToUuid();
         AmazonDynamoDBLockClient client = getLockClient();
         when(dynamodb.getItem(ArgumentMatchers.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().build());
