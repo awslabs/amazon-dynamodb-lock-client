@@ -922,6 +922,9 @@ public class AmazonDynamoDBLockClient implements Runnable, Closeable {
             return false;
         }
 
+        // mark the item as relinquished before the dynamodb write.
+        // a failed release must not leave it looking held, and it stays retryable.
+        lockItem.markRelinquished();
         synchronized (lockItem) {
             try {
                 // Always remove the heartbeat for the lock. The
