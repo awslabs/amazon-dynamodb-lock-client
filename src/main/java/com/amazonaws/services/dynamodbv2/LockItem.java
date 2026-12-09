@@ -45,6 +45,7 @@ public class LockItem implements Closeable {
     // LockItem reference (for example, a manual heartbeat or ensure caller) observe that release without requiring
     // every read path to synchronize on the LockItem monitor.
     private volatile boolean isReleased;
+    private volatile boolean isRelinquished;
     private final AtomicLong lookupTime;
     private final StringBuffer recordVersionNumber;
     private final AtomicLong leaseDuration;
@@ -241,7 +242,7 @@ public class LockItem implements Closeable {
      * @return True if the lock is expired, false otherwise
      */
     public boolean isExpired() {
-        if (this.isReleased) {
+        if (this.isReleased || this.isRelinquished) {
             return true;
         }
         return LockClientUtils.INSTANCE.millisecondTime() - this.lookupTime.get() > this.leaseDuration.get();
@@ -256,7 +257,12 @@ public class LockItem implements Closeable {
         return this.isReleased;
     }
 
-    void markReleased() {
+    // release started: this item no longer holds the lock, even if the delete fails.
+    void markRelinquished() {
+        this.isRelinquished = true;
+            }
+    
+        void markReleased() {
         this.isReleased = true;
     }
 
