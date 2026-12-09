@@ -817,7 +817,41 @@ public class AmazonDynamoDBLockClientTest {
 
         verify(dynamodb, times(1)).updateItem(ArgumentMatchers.<UpdateItemRequest>any());
     }
-
+    @Test
+        public void releaseLock_whenDeleteFails_isExpiredHeartbeatRefusedAndRetryable() throws Exception {
+                setOwnerNameToUuid();
+                List<Thread> createdThreads = new ArrayList<>();
+                AmazonDynamoDBLockClient client = new AmazonDynamoDBLockClient(
+                                getLockClientBuilder(recordingThreadCreator(createdThreads)).build());
+        when(dynamodb.getItem(ArgumentMatchers.<GetItemRequest>any())).thenReturn(GetItemResponse.builder().build());
+                LockItem lockItem = client.acquireLock(sessionMonitorOptions());
+                assertEquals(1, createdThreads.size());
+                Thread monitorThread = createdThreads.get(0);
+                assertTrue(monitorThread.isAlive());
+                assertFalse(lockItem.isExpired());
+                when(dynamodb.deleteItem(ArgumentMatchers.<DeleteItemRequest>any()))
+                                .thenThrow(SdkClientException.builder().message("network failure").build())
+                        .thenReturn(null);
+        try {
+                client.releaseLock(lockItem);
+                fail("expected SdkClientException");
+        } catch (SdkClientException expected) {
+        }
+                assertTrue(lockItem.isExpired());
+                assertFalse(lockItem.isReleased());
+                assertTrue(monitorThread.isAlive());
+                try {
+                        client.sendHeartbeat(lockItem);
+                        fail("expected LockNotGrantedException");
+                } catch (LockNotGrantedException expected) {
+                }
+                verify(dynamodb, times(0)).updateItem(ArgumentMatchers.<UpdateItemRequest>any());
+                assertTrue(client.releaseLock(lockItem));
+                assertTrue(lockItem.isReleased());
+                assertFalse(monitorThread.isAlive());
+                client.close();
+        }
+        
     @Test
     public void close_whenReleasingOneLockFails_releasesRemainingLocks() throws Exception {
         setOwnerNameToUuid();
