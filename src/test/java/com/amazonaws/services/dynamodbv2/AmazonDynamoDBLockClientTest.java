@@ -772,6 +772,36 @@ public class AmazonDynamoDBLockClientTest {
     }
 
     @Test
+    public void sendHeartbeat_whenShorterLeaseHeartbeatLosesResponse_shortensItemLease() {
+        UUID uuid = setOwnerNameToUuid();
+        AmazonDynamoDBLockClient client = getLockClient();
+        long lastUpdatedTimeInMilliseconds = LockClientUtils.INSTANCE.millisecondTime();
+        LockItem lockItem = new LockItem(client, "a", Optional.empty(), Optional.of(ByteBuffer.wrap("data".getBytes())),
+                                                 false, uuid.toString(), 100000L, lastUpdatedTimeInMilliseconds,
+                                                 "rvn", false, Optional.empty(), null);
+        client.sendHeartbeat(SendHeartbeatOptions.builder(lockItem)
+                                     .withLeaseDurationToEnsure(100000L).withTimeUnit(TimeUnit.MILLISECONDS).build());
+        assertEquals(100000L, lockItem.getLeaseDuration());
+
+        SdkClientException lostResponseException = SdkClientException.builder().message("lost response").build();
+        when(dynamodb.updateItem(Mockito.<UpdateItemRequest>any())).thenThrow(lostResponseException);
+        SdkClientException thrownException = null;
+        try {
+            client.sendHeartbeat(SendHeartbeatOptions.builder(lockItem)
+                                         .withTimeUnit(TimeUnit.MILLISECONDS).build());
+            fail("expected SdkClientException");
+        } catch (SdkClientException e) {
+            thrownException = e;
+        }
+        assertEquals(lostResponseException, thrownException);
+        final long remainingLeaseDuration = lockItem.getLookupTime() + lockItem.getLeaseDuration()
+                    - LockClientUtils.INSTANCE.millisecondTime();
+        assertTrue("After a lost heartbeat that shortens the lease, the item must not trust a lease "
+                           + "longer than the default lease, but " + remainingLeaseDuration + " ms remained",
+                   remainingLeaseDuration <= 10000L);
+    }
+
+    @Test
     public void sendHeartbeat_whenServiceExceptionHasNoErrorDetails_andHoldLockOnServiceUnavailableTrue_thenThrowsOriginalException() {
         AwsServiceException serviceException = AwsServiceException.builder().message("Service exception without error details").build();
         when(dynamodb.updateItem(Mockito.<UpdateItemRequest>any())).thenThrow(serviceException);
