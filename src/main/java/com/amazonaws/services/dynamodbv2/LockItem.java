@@ -23,8 +23,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 
 /**
@@ -51,6 +53,10 @@ public class LockItem implements Closeable {
     private final Map<String, AttributeValue> additionalAttributes;
 
     private final Optional<SessionMonitor> sessionMonitor;
+
+    // Serializes heartbeats and releases of this lock. A ReentrantLock rather than the LockItem monitor, because the
+    // holder blocks on DynamoDB calls, and blocking inside synchronized pins virtual threads to their carrier on JDK 21-23.
+    private final ReentrantLock stateLock = new ReentrantLock();
 
     /**
      * Creates a lock item representing a given key. This constructor should
@@ -407,12 +413,17 @@ public class LockItem implements Closeable {
      * Calls runCallback() on the SessionMonitor object after checking the
      * SessionMonitor's existence.
      *
+     * @param threadFactory creates the thread that runs the callback
      * @throws SessionMonitorNotSetException if session monitor is not set
      */
-    void runSessionMonitor() {
+    void runSessionMonitor(final ThreadFactory threadFactory) {
         if (!this.sessionMonitor.isPresent()) {
             throw new SessionMonitorNotSetException("Can't run callback without first setting SessionMonitor");
         }
-        this.sessionMonitor.get().runCallback();
+        this.sessionMonitor.get().runCallback(threadFactory);
+    }
+
+    ReentrantLock getStateLock() {
+        return this.stateLock;
     }
 }

@@ -214,6 +214,25 @@ public class AmazonDynamoDBLockClientOptions {
         }
 
         /**
+         * Sets the factory the client uses to create its threads: the heartbeat thread, session monitor threads, and
+         * the threads that run session monitor callbacks. On JDK 21+, pass {@code Thread.ofVirtual().factory()} to run
+         * them on virtual threads. The client names each thread it creates and marks it as a daemon before starting it,
+         * replacing any name the factory assigned.
+         *
+         * @param threadFactory Creates unstarted threads for the client.
+         * @return a reference to this builder for fluent method chaining
+         */
+        public AmazonDynamoDBLockClientOptionsBuilder withThreadFactory(final ThreadFactory threadFactory) {
+            Objects.requireNonNull(threadFactory, "Thread factory must not be null");
+            this.namedThreadCreator = threadName -> runnable -> {
+                final Thread thread = threadFactory.newThread(runnable);
+                thread.setName(threadName);
+                return thread;
+            };
+            return this;
+        }
+
+        /**
          * Builds an AmazonDynamoDBLockClientOptions. If required parametes are
          * not set, will throw an IllegalArgumentsException.
          *

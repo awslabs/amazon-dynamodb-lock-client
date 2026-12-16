@@ -51,7 +51,9 @@ public class SessionMonitorTest {
     @Test
     public void runCallback_whenNotPresent_doesNothing() {
         SessionMonitor sut = new SessionMonitor(1000, Optional.empty());
-        sut.runCallback();
+        sut.runCallback(runnable -> {
+            throw new AssertionError("no thread should be created without a callback");
+        });
     }
 
     @Test

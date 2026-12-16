@@ -1530,7 +1530,7 @@ public class BasicLockClientTests extends InMemoryLockClientTester {
         try {
             // we haven't called setSessionMonitor
             // try running the callback anyway
-            item.runSessionMonitor();
+            item.runSessionMonitor(Thread::new);
         } finally {
             item.close();
         }
