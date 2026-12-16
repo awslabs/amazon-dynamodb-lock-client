@@ -34,6 +34,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import com.amazonaws.services.dynamodbv2.model.LockCurrentlyUnavailableException;
@@ -282,18 +283,19 @@ public class AmazonDynamoDBLockClientTest {
         item.put("ownerName", AttributeValue.builder().s("foobar").build());
         item.put("recordVersionNumber", AttributeValue.builder().s(uuid.toString()).build());
         item.put("leaseDuration", AttributeValue.builder().s("1").build());
-        // Use different rvns to simulate heartbeat.
-        Map<String, AttributeValue> differentRvn1 = new HashMap<>(item);
-        differentRvn1.put("recordVersionNumber",
-            AttributeValue.builder().s("uuid1").build());
-        Map<String, AttributeValue> differentRvn2 = new HashMap<>(item);
-        differentRvn2.put("recordVersionNumber",
-            AttributeValue.builder().s("uuid2").build());
+        // After the first two reads, return a new rvn on every read to simulate a heartbeat that
+        // keeps running. A fixed list of rvns ends by repeating the last one, so the lock looks
+        // expired and acquireLock takes it whenever it polls once more before its wait time ends.
+        AtomicInteger heartbeats = new AtomicInteger();
         when(dynamodb.getItem(Mockito.<GetItemRequest>any()))
             .thenReturn(GetItemResponse.builder().item(item).build())
             .thenReturn(GetItemResponse.builder().item(item).build())
-            .thenReturn(GetItemResponse.builder().item(differentRvn1).build())
-            .thenReturn(GetItemResponse.builder().item(differentRvn2).build());
+            .thenAnswer(invocation -> {
+                Map<String, AttributeValue> heartbeat = new HashMap<>(item);
+                heartbeat.put("recordVersionNumber",
+                    AttributeValue.builder().s("uuid" + heartbeats.incrementAndGet()).build());
+                return GetItemResponse.builder().item(heartbeat).build();
+            });
         String partitionKey = "asdf";
         LockItem lockItem1 = client.acquireLock(AcquireLockOptions.builder(partitionKey).build());
         assertNotNull(lockItem1);
