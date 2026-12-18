@@ -20,6 +20,7 @@ import com.amazonaws.services.dynamodbv2.model.SessionMonitorNotSetException;
 import com.amazonaws.services.dynamodbv2.util.LockClientUtils;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -1486,8 +1487,50 @@ public class BasicLockClientTests extends InMemoryLockClientTester {
     public void testLockItemToString() throws LockNotGrantedException, InterruptedException {
         final LockItem lockItem = this.lockClient.acquireLock(ACQUIRE_LOCK_OPTIONS_TEST_KEY_1);
         final Pattern p = Pattern.compile("LockItem\\{Partition Key=testKey1, Sort Key=Optional.empty, Owner Name=" + INTEGRATION_TESTER + ", Lookup Time=\\d+, Lease Duration=3000, "
-            + "Record Version Number=\\w+-\\w+-\\w+-\\w+-\\w+, Delete On Close=true, Data=" + TEST_DATA + ", Is Released=false\\}");
+            + "Record Version Number=\\w+-\\w+-\\w+-\\w+-\\w+, Delete On Close=true, Data=<" + TEST_DATA.length() + " bytes>, Is Released=false\\}");
         assertTrue(p.matcher(lockItem.toString()).matches());
+    }
+
+    @Test
+    public void testLockListenerWhenAnotherClientTakesOverAfterLease() throws LockNotGrantedException, InterruptedException {
+        final RecordingLockListener listener = new RecordingLockListener();
+        final AmazonDynamoDBLockClient listeningClient = new AmazonDynamoDBLockClient(
+            new AmazonDynamoDBLockClientOptions.AmazonDynamoDBLockClientOptionsBuilder(this.dynamoDBMock, TABLE_NAME, INTEGRATION_TESTER)
+                .withLeaseDuration(500L).withHeartbeatPeriod(100L).withTimeUnit(TimeUnit.MILLISECONDS)
+                .withCreateHeartbeatBackgroundThread(false).withLockListener(listener).build());
+        final AmazonDynamoDBLockClient otherClient = new AmazonDynamoDBLockClient(
+            new AmazonDynamoDBLockClientOptions.AmazonDynamoDBLockClientOptionsBuilder(this.dynamoDBMock, TABLE_NAME, "otherOwner")
+                .withLeaseDuration(500L).withHeartbeatPeriod(100L).withTimeUnit(TimeUnit.MILLISECONDS)
+                .withCreateHeartbeatBackgroundThread(false).build());
+
+        final LockItem lockItem = listeningClient.acquireLock(ACQUIRE_LOCK_OPTIONS_TEST_KEY_1);
+        listeningClient.sendHeartbeat(lockItem);
+        // Blocks until the listening client's lease has lapsed, then takes the lock over.
+        otherClient.acquireLock(AcquireLockOptions.builder("testKey1").withRefreshPeriod(100L).withTimeUnit(TimeUnit.MILLISECONDS).build());
+        try {
+            listeningClient.sendHeartbeat(lockItem);
+            fail("Expected LockNotGrantedException");
+        } catch (final LockNotGrantedException expected) {
+            // expected
+        }
+        assertFalse(listeningClient.releaseLock(lockItem));
+
+        assertEquals(Arrays.asList("acquired:testKey1", "heartbeat:testKey1", "lost:EXPIRED_LOCALLY:testKey1"), listener.events);
+    }
+
+    @Test
+    public void testLockListenerSeesAcquireHeartbeatAndRelease() throws LockNotGrantedException, InterruptedException {
+        final RecordingLockListener listener = new RecordingLockListener();
+        final AmazonDynamoDBLockClient listeningClient = new AmazonDynamoDBLockClient(
+            new AmazonDynamoDBLockClientOptions.AmazonDynamoDBLockClientOptionsBuilder(this.dynamoDBMock, TABLE_NAME, INTEGRATION_TESTER)
+                .withLeaseDuration(3L).withHeartbeatPeriod(1L).withTimeUnit(TimeUnit.SECONDS)
+                .withCreateHeartbeatBackgroundThread(false).withLockListener(listener).build());
+
+        final LockItem lockItem = listeningClient.acquireLock(AcquireLockOptions.builder("testKey1").withDeleteLockOnRelease(false).build());
+        listeningClient.sendHeartbeat(lockItem);
+        assertTrue(listeningClient.releaseLock(lockItem));
+
+        assertEquals(Arrays.asList("acquired:testKey1", "heartbeat:testKey1", "released:false:testKey1"), listener.events);
     }
 
     @Test

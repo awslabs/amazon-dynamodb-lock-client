@@ -111,10 +111,10 @@ public class LockItemTest {
     }
 
     @Test
-    public void toString_whenDataBufferIsReadOnly_returnsData() {
+    public void toString_printsDataLengthNotContents() {
         final LockItem lockItem = new LockItem(lockClient, "partitionKey",
             Optional.of("sortKey"),
-            Optional.of(ByteBuffer.wrap("data".getBytes()).asReadOnlyBuffer()),
+            Optional.of(ByteBuffer.wrap("secret-data".getBytes()).asReadOnlyBuffer()),
             false, //delete lock item on close
             "ownerName",
             1L, //lease duration
@@ -123,7 +123,8 @@ public class LockItemTest {
             false, //released
             Optional.empty(), //session monitor
             new HashMap<>());
-        assertTrue(lockItem.toString().contains("Data=data"));
+        assertFalse(lockItem.toString().contains("secret-data"));
+        assertTrue(lockItem.toString().contains("Data=<11 bytes>"));
     }
 
     @Test
