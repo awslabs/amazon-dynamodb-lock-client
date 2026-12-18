@@ -51,6 +51,7 @@ public class LockItem implements Closeable {
     private final Map<String, AttributeValue> additionalAttributes;
 
     private final Optional<SessionMonitor> sessionMonitor;
+    private final Optional<Long> fencingToken;
 
     /**
      * Creates a lock item representing a given key. This constructor should
@@ -79,6 +80,22 @@ public class LockItem implements Closeable {
     LockItem(final AmazonDynamoDBLockClient client, final String partitionKey, final Optional<String> sortKey, final Optional<ByteBuffer> data, final boolean deleteLockItemOnClose,
         final String ownerName, final long leaseDuration, final long lastUpdatedTimeInMilliseconds, final String recordVersionNumber, final boolean isReleased,
         final Optional<SessionMonitor> sessionMonitor, final Map<String, AttributeValue> additionalAttributes) {
+        this(client, partitionKey, sortKey, data, deleteLockItemOnClose, ownerName, leaseDuration, lastUpdatedTimeInMilliseconds, recordVersionNumber,
+            isReleased, sessionMonitor, additionalAttributes, Optional.empty());
+    }
+
+    /**
+     * Creates a lock item representing a given key, as
+     * {@link #LockItem(AmazonDynamoDBLockClient, String, Optional, Optional, boolean, String, long, long, String, boolean, Optional, Map)},
+     * with a fencing token.
+     *
+     * @param fencingToken                  The fencing token of the grant this lock item represents, or Optional.empty() if
+     *                                      the lock client does not maintain fencing tokens
+     */
+    LockItem(final AmazonDynamoDBLockClient client, final String partitionKey, final Optional<String> sortKey, final Optional<ByteBuffer> data, final boolean deleteLockItemOnClose,
+        final String ownerName, final long leaseDuration, final long lastUpdatedTimeInMilliseconds, final String recordVersionNumber, final boolean isReleased,
+        final Optional<SessionMonitor> sessionMonitor, final Map<String, AttributeValue> additionalAttributes, final Optional<Long> fencingToken) {
+        Objects.requireNonNull(fencingToken, "Cannot create a lock with a null fencingToken (use Optional.empty())");
         Objects.requireNonNull(partitionKey, "Cannot create a lock with a null key");
         Objects.requireNonNull(ownerName, "Cannot create a lock with a null owner");
         Objects.requireNonNull(sortKey, "Cannot create a lock with a null sortKey (use Optional.empty())");
@@ -96,6 +113,7 @@ public class LockItem implements Closeable {
         this.isReleased = isReleased;
         this.sessionMonitor = sessionMonitor;
         this.additionalAttributes = additionalAttributes;
+        this.fencingToken = fencingToken;
     }
 
     /**
@@ -122,6 +140,18 @@ public class LockItem implements Closeable {
      */
     public Optional<ByteBuffer> getData() {
         return this.data;
+    }
+
+    /**
+     * Returns the fencing token of the grant this lock item represents. It is present only when the lock client was built with
+     * {@link AmazonDynamoDBLockClientOptions.AmazonDynamoDBLockClientOptionsBuilder#withFencingTokenAttribute(String)}. The token
+     * increases by one on every grant of the lock and does not change on heartbeats or releases, so a resource protected by the
+     * lock can reject writes carrying a token lower than the highest it has seen.
+     *
+     * @return The fencing token, if the lock client maintains fencing tokens.
+     */
+    public Optional<Long> getFencingToken() {
+        return this.fencingToken;
     }
 
     /**

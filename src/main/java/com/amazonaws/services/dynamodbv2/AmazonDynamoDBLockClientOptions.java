@@ -52,6 +52,7 @@ public class AmazonDynamoDBLockClientOptions {
     private final Function<String, ThreadFactory> namedThreadCreator;
     private final Boolean holdLockOnServiceUnavailable;
     private final Integer maxLockObservationCacheSize;
+    private final Optional<String> fencingTokenAttribute;
 
 
     /**
@@ -71,6 +72,7 @@ public class AmazonDynamoDBLockClientOptions {
         private Boolean holdLockOnServiceUnavailable;
         private Integer maxLockObservationCacheSize;
         private Function<String, ThreadFactory> namedThreadCreator;
+        private Optional<String> fencingTokenAttribute = Optional.empty();
 
         AmazonDynamoDBLockClientOptionsBuilder(final DynamoDbClient dynamoDBClient, final String tableName) {
             this(dynamoDBClient, tableName,
@@ -214,6 +216,21 @@ public class AmazonDynamoDBLockClientOptions {
         }
 
         /**
+         * @param fencingTokenAttribute The name of a numeric attribute in which to keep a fencing token. When set, every grant of a lock
+         *                              atomically increments this attribute in the same conditional write that grants the lock, and the
+         *                              new value is returned by {@link LockItem#getFencingToken()}. Heartbeats and releases do not change it,
+         *                              so it identifies the grant. A resource protected by the lock can reject writes carrying a token lower
+         *                              than the highest it has seen. When set, locks must be acquired with updateExistingLockRecord=true and
+         *                              must not be deleted on release, since replacing or deleting the item would reset the counter.
+         *                              If not specified, no fencing token is maintained.
+         * @return a reference to this builder for fluent method chaining
+         */
+        public AmazonDynamoDBLockClientOptionsBuilder withFencingTokenAttribute(final String fencingTokenAttribute) {
+            this.fencingTokenAttribute = Optional.of(fencingTokenAttribute);
+            return this;
+        }
+
+        /**
          * Builds an AmazonDynamoDBLockClientOptions. If required parametes are
          * not set, will throw an IllegalArgumentsException.
          *
@@ -229,7 +246,7 @@ public class AmazonDynamoDBLockClientOptions {
             }
             return new AmazonDynamoDBLockClientOptions(this.dynamoDBClient, this.tableName, this.partitionKeyName, this.sortKeyName, this.ownerName, this.leaseDuration,
                 this.heartbeatPeriod, this.timeUnit, this.createHeartbeatBackgroundThread, this.namedThreadCreator, this.holdLockOnServiceUnavailable,
-                this.maxLockObservationCacheSize);
+                this.maxLockObservationCacheSize, this.fencingTokenAttribute);
         }
 
         @Override
@@ -238,7 +255,7 @@ public class AmazonDynamoDBLockClientOptions {
                 + ", sortKeyName=" + this.sortKeyName + ", ownerName=" + this.ownerName + ", leaseDuration=" + this.leaseDuration + ", heartbeatPeriod=" + this.heartbeatPeriod
                 + ", timeUnit=" + this.timeUnit + ", createHeartbeatBackgroundThread=" + this.createHeartbeatBackgroundThread
                 + ", holdLockOnServiceUnavailable=" + this.holdLockOnServiceUnavailable + ", maxLockObservationCacheSize="
-                + this.maxLockObservationCacheSize + ")";
+                + this.maxLockObservationCacheSize + ", fencingTokenAttribute=" + this.fencingTokenAttribute + ")";
         }
     }
 
@@ -257,7 +274,8 @@ public class AmazonDynamoDBLockClientOptions {
 
     private AmazonDynamoDBLockClientOptions(final DynamoDbClient dynamoDBClient, final String tableName, final String partitionKeyName, final Optional<String> sortKeyName,
         final String ownerName, final Long leaseDuration, final Long heartbeatPeriod, final TimeUnit timeUnit, final Boolean createHeartbeatBackgroundThread,
-        final Function<String, ThreadFactory> namedThreadCreator, final Boolean holdLockOnServiceUnavailable, final Integer maxLockObservationCacheSize) {
+        final Function<String, ThreadFactory> namedThreadCreator, final Boolean holdLockOnServiceUnavailable, final Integer maxLockObservationCacheSize,
+        final Optional<String> fencingTokenAttribute) {
         this.dynamoDBClient = dynamoDBClient;
         this.tableName = tableName;
         this.partitionKeyName = partitionKeyName;
@@ -270,6 +288,7 @@ public class AmazonDynamoDBLockClientOptions {
         this.namedThreadCreator = namedThreadCreator;
         this.holdLockOnServiceUnavailable = holdLockOnServiceUnavailable;
         this.maxLockObservationCacheSize = maxLockObservationCacheSize;
+        this.fencingTokenAttribute = fencingTokenAttribute;
     }
 
     /**
@@ -360,5 +379,12 @@ public class AmazonDynamoDBLockClientOptions {
      */
     Integer getMaxLockObservationCacheSize() {
         return this.maxLockObservationCacheSize;
+    }
+
+    /**
+     * @return The name of the attribute holding the fencing token, or Optional.empty() if fencing tokens are not maintained.
+     */
+    Optional<String> getFencingTokenAttribute() {
+        return this.fencingTokenAttribute;
     }
 }

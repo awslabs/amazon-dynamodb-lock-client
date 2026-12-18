@@ -20,10 +20,16 @@ import com.amazonaws.services.dynamodbv2.model.SessionMonitorNotSetException;
 import com.amazonaws.services.dynamodbv2.util.LockClientUtils;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -1794,5 +1800,144 @@ public class BasicLockClientTests extends InMemoryLockClientTester {
             }
         });
         worker.start();
+    }
+
+    private static final String FENCING_TOKEN_ATTRIBUTE = "fence";
+
+    private AmazonDynamoDBLockClient fencingLockClient(final String ownerName, final long leaseDurationMillis) {
+        return new AmazonDynamoDBLockClient(
+            new AmazonDynamoDBLockClientOptions.AmazonDynamoDBLockClientOptionsBuilder(this.dynamoDBMock, TABLE_NAME, ownerName)
+                .withLeaseDuration(leaseDurationMillis).withHeartbeatPeriod(leaseDurationMillis / 3).withTimeUnit(TimeUnit.MILLISECONDS)
+                .withCreateHeartbeatBackgroundThread(false).withFencingTokenAttribute(FENCING_TOKEN_ATTRIBUTE).build());
+    }
+
+    private static AcquireLockOptions.AcquireLockOptionsBuilder fencingAcquireOptions(final String key) {
+        return AcquireLockOptions.builder(key).withUpdateExistingLockRecord(true).withDeleteLockOnRelease(false);
+    }
+
+    private static long fencingTokenInTable(final AmazonDynamoDBLockClient client, final String key) {
+        return client.getLockFromDynamoDB(GetLockOptions.builder(key).build()).get().getFencingToken().get();
+    }
+
+    @Test
+    public void testFencingTokenIncrementsOnNewAndReleasedLock() throws InterruptedException {
+        final AmazonDynamoDBLockClient client = fencingLockClient(INTEGRATION_TESTER, 3000L);
+
+        final LockItem first = client.acquireLock(fencingAcquireOptions("fencingKey").build());
+        assertEquals(Optional.of(1L), first.getFencingToken());
+        assertEquals(1L, fencingTokenInTable(client, "fencingKey"));
+        assertFalse(first.getAdditionalAttributes().containsKey(FENCING_TOKEN_ATTRIBUTE));
+        assertTrue(client.releaseLock(first));
+
+        final LockItem second = client.acquireLock(fencingAcquireOptions("fencingKey").build());
+        assertEquals(Optional.of(2L), second.getFencingToken());
+        assertEquals(2L, fencingTokenInTable(client, "fencingKey"));
+        client.releaseLock(second);
+    }
+
+    @Test
+    public void testFencingTokenIncrementsOnExpiredLockTakeover() throws InterruptedException {
+        final AmazonDynamoDBLockClient deadOwner = fencingLockClient(INTEGRATION_TESTER, SHORT_LEASE_DUR);
+        final AmazonDynamoDBLockClient newOwner = fencingLockClient(INTEGRATION_TESTER_2, SHORT_LEASE_DUR);
+
+        final LockItem expired = deadOwner.acquireLock(fencingAcquireOptions("fencingKey").build());
+        assertEquals(Optional.of(1L), expired.getFencingToken());
+
+        final LockItem takenOver = newOwner.acquireLock(fencingAcquireOptions("fencingKey").withAdditionalTimeToWaitForLock(1000L)
+            .withRefreshPeriod(10L).withTimeUnit(TimeUnit.MILLISECONDS).build());
+        assertEquals(INTEGRATION_TESTER_2, takenOver.getOwnerName());
+        assertEquals(Optional.of(2L), takenOver.getFencingToken());
+        assertEquals(2L, fencingTokenInTable(newOwner, "fencingKey"));
+    }
+
+    @Test
+    public void testFencingTokenUnchangedByHeartbeatAndRelease() throws InterruptedException {
+        final AmazonDynamoDBLockClient client = fencingLockClient(INTEGRATION_TESTER, 3000L);
+        final LockItem item = client.acquireLock(fencingAcquireOptions("fencingKey").build());
+        final String recordVersionNumber = item.getRecordVersionNumber();
+
+        client.sendHeartbeat(item);
+        client.sendHeartbeat(SendHeartbeatOptions.builder(item).withData(ByteBuffer.wrap(TEST_DATA.getBytes())).build());
+        assertNotEquals(recordVersionNumber, item.getRecordVersionNumber());
+        assertEquals(Optional.of(1L), item.getFencingToken());
+        assertEquals(1L, fencingTokenInTable(client, "fencingKey"));
+
+        assertTrue(client.releaseLock(item));
+        assertEquals(1L, fencingTokenInTable(client, "fencingKey"));
+    }
+
+    @Test
+    public void testFencingTokenGetLockFromDynamoDBReturnsGrantToken() throws InterruptedException {
+        final AmazonDynamoDBLockClient owner = fencingLockClient(INTEGRATION_TESTER, 3000L);
+        final AmazonDynamoDBLockClient reader = fencingLockClient(INTEGRATION_TESTER_2, 3000L);
+        final LockItem item = owner.acquireLock(fencingAcquireOptions("fencingKey").build());
+
+        final LockItem read = reader.getLockFromDynamoDB(GetLockOptions.builder("fencingKey").build()).get();
+        assertEquals(item.getFencingToken(), read.getFencingToken());
+        assertFalse(read.getAdditionalAttributes().containsKey(FENCING_TOKEN_ATTRIBUTE));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testFencingTokenRejectsPutItemGrant() throws InterruptedException {
+        fencingLockClient(INTEGRATION_TESTER, 3000L).acquireLock(fencingAcquireOptions("fencingKey").withUpdateExistingLockRecord(false).build());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testFencingTokenRejectsDeleteLockOnRelease() throws InterruptedException {
+        fencingLockClient(INTEGRATION_TESTER, 3000L).acquireLock(fencingAcquireOptions("fencingKey").withDeleteLockOnRelease(true).build());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testFencingTokenRejectsAdditionalAttributeWithFenceName() throws InterruptedException {
+        final Map<String, AttributeValue> additionalAttributes = new HashMap<>();
+        additionalAttributes.put(FENCING_TOKEN_ATTRIBUTE, AttributeValue.builder().n("100").build());
+        fencingLockClient(INTEGRATION_TESTER, 3000L).acquireLock(fencingAcquireOptions("fencingKey").withAdditionalAttributes(additionalAttributes).build());
+    }
+
+    @Test
+    public void testFencingTokenRejectsDeleteOnReleaseLock() throws InterruptedException {
+        final AmazonDynamoDBLockClient client = fencingLockClient(INTEGRATION_TESTER, 3000L);
+        final LockItem item = client.acquireLock(fencingAcquireOptions("fencingKey").build());
+        try {
+            client.releaseLock(ReleaseLockOptions.builder(item).withDeleteLock(true).build());
+            fail("Expected IllegalArgumentException");
+        } catch (final IllegalArgumentException expected) {
+            // the lock item and its fencing token must survive
+        }
+        assertEquals(1L, fencingTokenInTable(client, "fencingKey"));
+    }
+
+    @Test
+    public void testFencingTokensAreDistinctAndIncreaseInGrantOrderUnderContention() throws Exception {
+        final int numClients = 10;
+        final int numRepetitions = 10;
+        final List<Long> grantedTokens = Collections.synchronizedList(new ArrayList<>());
+        final ExecutorService executor = Executors.newFixedThreadPool(numClients);
+        try {
+            final List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < numClients; i++) {
+                final AmazonDynamoDBLockClient client = fencingLockClient("fencingOwner" + i, 3000L);
+                futures.add(executor.submit(() -> {
+                    for (int j = 0; j < numRepetitions; j++) {
+                        final LockItem item = client.acquireLock(fencingAcquireOptions("fencingKey").withAdditionalTimeToWaitForLock(Long.MAX_VALUE / 2)
+                            .withRefreshPeriod(10L).withTimeUnit(TimeUnit.MILLISECONDS).build());
+                        // Recorded while the lock is held, so the list is in grant order.
+                        grantedTokens.add(item.getFencingToken().get());
+                        assertTrue(client.releaseLock(item));
+                    }
+                    return null;
+                }));
+            }
+            for (final Future<?> future : futures) {
+                future.get();
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertEquals(numClients * numRepetitions, grantedTokens.size());
+        for (int i = 0; i < grantedTokens.size(); i++) {
+            assertEquals(Long.valueOf(i + 1), grantedTokens.get(i));
+        }
     }
 }
